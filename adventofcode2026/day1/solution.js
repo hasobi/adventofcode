@@ -1,27 +1,44 @@
-const fs = require('fs');
 
-const input = fs.readFileSync('input.txt', 'utf8').trim().split('\n');
+const fs = require("fs");
 
-function solve(lines) {
-  let pos = 50;
-  let part1Zeros = 0;
-  let part2Zeros = 0;
+const input = fs.readFileSync("input.txt", "utf8");
 
-  for (const line of lines) {
-    const dir = line[0];
-    const steps = Number(line.slice(1));
+const ids = input
+  .trim()
+  .split(/\s+/)
+  .map(Number);
 
-    // Part 2: Count every click that lands on 0
-    for (let i = 0; i < steps; i++) {
-      pos = dir === 'R' ? (pos + 1) % 100 : (pos - 1 + 100) % 100;
-      if (pos === 0) part2Zeros++;
-    }
+// Count occurrences of each ID
+const frequency = new Map();
 
-    // Part 1: Check final resting position after rotation
-    if (pos === 0) part1Zeros++;
-  }
-
-  return { part1: part1Zeros, part2: part2Zeros };
+for (const id of ids) {
+  frequency.set(id, (frequency.get(id) || 0) + 1);
 }
 
-console.log(solve(input));
+// Sort IDs by frequency (highest first)
+const sorted = [...frequency.entries()]
+  .sort((a, b) => b[1] - a[1]);
+
+// Get three most common IDs
+const topThree = sorted.slice(0, 3).map(([id]) => id);
+
+// Multiply them
+const result = topThree.reduce((product, id) => product * id, 1);
+
+console.log("Top three IDs:", topThree);
+console.log("Answer:", result);
+
+
+const bottomThree = [...frequency.entries()]
+  .sort((a, b) => a[1] - b[1])
+  .slice(0, 3)
+  .map(([id]) => id);
+
+const result2 = bottomThree.reduce(
+  (product, id) => product * id,
+  1
+);
+
+console.log("Bottom three IDs:", bottomThree);
+console.log("Part 2 answer:", result2);
+
