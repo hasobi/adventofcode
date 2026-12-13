@@ -25,9 +25,6 @@ const topThree = sorted.slice(0, 3).map(([id]) => id);
 // Multiply them
 const result = topThree.reduce((product, id) => product * id, 1);
 
-console.log("Top three IDs:", topThree);
-console.log("Answer:", result);
-
 
 const bottomThree = [...frequency.entries()]
   .sort((a, b) => a[1] - b[1])
@@ -38,6 +35,9 @@ const result2 = bottomThree.reduce(
   (product, id) => product * id,
   1
 );
+
+console.log("Top three IDs:", topThree);
+console.log("Part 1 Answer:", result);
 
 console.log("Bottom three IDs:", bottomThree);
 console.log("Part 2 answer:", result2);
