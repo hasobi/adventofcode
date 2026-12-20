@@ -1,0 +1,4 @@
+Seed: wsgmctdp
+Password start: 1568
+Password length: 16
+
