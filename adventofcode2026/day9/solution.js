@@ -1,140 +1,347 @@
+
 const fs = require("fs");
 const path = require("path");
 
-// Bit flags for the 4 orthogonal directions
-const U = 1;
-const D = 2;
-const L = 4;
-const R = 8;
+// Day 9: Peaceful Parlor
 
-const OPP = { [U]: D, [D]: U, [L]: R, [R]: L };
-const DELTA = {
-  [U]: [-1, 0],
-  [D]: [1, 0],
-  [L]: [0, -1],
-  [R]: [0, 1],
-};
+const SHAPES = "|-F7LJ";
+const TIME = [2, 3, 5, 7, 11, 13];
 
-const SHAPES = {
-  "|": U | D,
-  "-": L | R,
-  F: D | R,
-  7: D | L,
-  L: U | R,
-  J: U | L,
-};
+// Directions: 0 = Up, 1 = Right, 2 = Down, 3 = Left
+const LINKS = [
+    0b0101, // |
+    0b1010, // -
+    0b0110, // F
+    0b1100, // 7
+    0b0011, // L
+    0b1001  // J
+];
 
-const COST = {
-  "|": 2,
-  "-": 3,
-  F: 5,
-  7: 7,
-  L: 11,
-  J: 13,
-};
+const ALL = 0b111111;
 
-const ALL_TRACE_MASKS = Object.values(SHAPES);
+const LINKING = [0, 1, 2, 3].map(d =>
+    LINKS.reduce(
+        (set, links, s) =>
+            (links & (1 << d)) ? set | (1 << s) : set,
+        0
+    )
+);
 
-function maskToChar(mask) {
-  for (const [ch, m] of Object.entries(SHAPES)) {
-    if (m === mask) return ch;
-  }
-  return null;
+function isSingle(o) {
+    return o !== 0 && (o & (o - 1)) === 0;
 }
 
-function solveDay9Bitmask(text) {
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+function shapeOf(o) {
+    return 31 - Math.clz32(o);
+}
 
-  const rows = lines.length;
-  const cols = lines[0].length;
+// Parse input
+function parse(input) {
+    const rows = input
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean);
 
-  // candidates[r][c] = Set of allowed trace chars (or empty set for '#')
-  const candidates = Array.from({ length: rows }, (_, r) =>
-    Array.from({ length: cols }, (_, c) => {
-      const ch = lines[r][c];
-      if (ch === "#") return new Set();
-      if (SHAPES[ch]) return new Set([ch]);
-      return new Set(Object.keys(SHAPES));
-    })
-  );
+    const h = rows.length;
+    const w = rows[0].length;
+    const n = h * w;
 
-  // Enforce border & '#' adjacency constraints
-  const canConnectOnEdge = (r, c, dir) => {
-    const [dr, dc] = DELTA[dir];
-    const nr = r + dr;
-    const nc = c + dc;
-    if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) return false;
-    if (lines[nr][nc] === "#") return false;
-    const nbrSet = candidates[nr][nc];
-    if (nbrSet.size === 0) return false;
-    return [...nbrSet].some((ch) => (SHAPES[ch] & OPP[dir]) !== 0);
-  };
+    const options = new Uint8Array(n);
+    const near = new Int32Array(4 * n);
 
-  let changed = true;
-  while (changed) {
-    changed = false;
+    let traces = 0;
 
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const set = candidates[r][c];
-        if (set.size <= 1) continue;
+    for (let r = 0; r < h; r++) {
+        for (let c = 0; c < w; c++) {
+            const i = r * w + c;
+            const ch = rows[r][c];
 
-        const next = new Set();
-        for (const ch of set) {
-          const mask = SHAPES[ch];
-          let ok = true;
-          for (const dir of [U, D, L, R]) {
-            const wantsConn = (mask & dir) !== 0;
-            const edgeOk = canConnectOnEdge(r, c, dir);
-            // If a neighbor is forced to connect into us, we must connect back
-            const [dr, dc] = DELTA[dir];
-            const nr = r + dr;
-            const nc = c + dc;
-            if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
-              const nbrSet = candidates[nr][nc];
-              if (nbrSet.size === 1) {
-                const nbrMask = SHAPES[[...nbrSet][0]];
-                const nbrWantsUs = (nbrMask & OPP[dir]) !== 0;
-                if (nbrWantsUs !== wantsConn) {
-                  ok = false;
-                  break;
+            if (ch !== "#") traces++;
+
+            options[i] =
+                ch === "." ? ALL :
+                ch === "#" ? 0 :
+                1 << SHAPES.indexOf(ch);
+
+            near[4 * i] = r > 0 ? i - w : -1;
+            near[4 * i + 1] = c < w - 1 ? i + 1 : -1;
+            near[4 * i + 2] = r < h - 1 ? i + w : -1;
+            near[4 * i + 3] = c > 0 ? i - 1 : -1;
+        }
+    }
+
+    return { w, traces, near, options };
+}
+
+// Create solver
+function createSolver({ traces, near, options }) {
+    const n = options.length;
+
+    const queued = new Uint8Array(n);
+
+    // Track connected chains
+    const inChain = new Uint8Array(n);
+    const other = new Int32Array(n);
+    const size = new Int32Array(n);
+
+    // Undo log
+    const trail = [];
+    let logging = false;
+
+    const arrays = [options, inChain, other, size];
+
+    function set(a, i, v) {
+        if (logging) {
+            trail.push(a, i, arrays[a][i]);
+        }
+
+        arrays[a][i] = v;
+    }
+
+    function undo(mark) {
+        while (trail.length > mark) {
+            const old = trail.pop();
+            const i = trail.pop();
+            arrays[trail.pop()][i] = old;
+        }
+    }
+
+    // Constraint propagation
+    function propagate(queue, fixed) {
+        for (const i of queue) {
+            queued[i] = 1;
+        }
+
+        while (queue.length) {
+            const i = queue.pop();
+            queued[i] = 0;
+
+            let keep = options[i];
+
+            for (let d = 0; d < 4; d++) {
+                const j = near[4 * i + d];
+                const there = j === -1 ? 0 : options[j];
+
+                const back = LINKING[(d + 2) % 4];
+
+                // Neighbor cannot connect back
+                if ((there & back) === 0) {
+                    keep &= ~LINKING[d];
                 }
-              }
+                // Neighbor must connect back
+                else if ((there & ~back) === 0) {
+                    keep &= LINKING[d];
+                }
             }
-            // If we cannot connect across a border/wall, disallow shapes needing that dir
-            if (wantsConn && !edgeOk) {
-              ok = false;
-              break;
+
+            if (keep === options[i]) continue;
+
+            if (keep === 0) {
+                for (const j of queue) {
+                    queued[j] = 0;
+                }
+                return false;
             }
-          }
-          if (ok) next.add(ch);
+
+            set(0, i, keep);
+
+            if (isSingle(keep)) {
+                fixed.push(i);
+            }
+
+            // Recheck neighboring tiles
+            for (let d = 0; d < 4; d++) {
+                const j = near[4 * i + d];
+
+                if (
+                    j !== -1 &&
+                    options[j] &&
+                    !queued[j]
+                ) {
+                    queue.push(j);
+                    queued[j] = 1;
+                }
+            }
         }
 
-        if (next.size !== set.size) {
-          candidates[r][c] = next;
-          changed = true;
+        return true;
+    }
+
+    // Connect fixed tiles into chains
+    function chain(t) {
+        if (inChain[t]) return true;
+
+        set(1, t, 1);
+        set(2, t, t);
+        set(3, t, 1);
+
+        const links = LINKS[shapeOf(options[t])];
+
+        for (let d = 0; d < 4; d++) {
+            const j = near[4 * t + d];
+
+            if (
+                !(links & (1 << d)) ||
+                !inChain[j]
+            ) {
+                continue;
+            }
+
+            const a = other[t];
+            const b = other[j];
+            const length = size[t] + size[j];
+
+            // Check whether this connection closes a loop
+            if (a === j) {
+                if (size[t] < traces) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            // Merge chains
+            set(2, a, b);
+            set(2, b, a);
+
+            set(3, a, length);
+            set(3, b, length);
         }
-      }
-    }
-  }
 
-  let totalCost = 0;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const set = candidates[r][c];
-      if (set.size === 1) {
-        const ch = [...set][0];
-        totalCost += COST[ch] || 0;
-      }
+        return true;
     }
-  }
 
-  return totalCost;
+    // Backtracking search for one complete loop
+    function search(open) {
+        logging = true;
+
+        open = open.filter(i => !isSingle(options[i]));
+
+        if (open.length === 0) {
+            return true;
+        }
+
+        // Choose tile with fewest possible shapes
+        let pick = open[0];
+
+        for (let k = 0, fewest = 7;
+             k < open.length && fewest > 2;
+             k++) {
+
+            let count = 0;
+
+            for (
+                let rest = options[open[k]];
+                rest;
+                rest &= rest - 1
+            ) {
+                count++;
+            }
+
+            if (count < fewest) {
+                pick = open[k];
+                fewest = count;
+            }
+        }
+
+        const choices = options[pick];
+
+        // Try each possible shape
+        for (let s = 0; s < SHAPES.length; s++) {
+            if (!(choices & (1 << s))) continue;
+
+            const mark = trail.length;
+
+            set(0, pick, 1 << s);
+
+            const fixed = [pick];
+            const queue = [pick];
+
+            for (let d = 0; d < 4; d++) {
+                const j = near[4 * pick + d];
+
+                if (j !== -1) {
+                    queue.push(j);
+                }
+            }
+
+            if (
+                propagate(queue, fixed) &&
+                fixed.every(chain) &&
+                search(open)
+            ) {
+                return true;
+            }
+
+            // Undo failed guess
+            undo(mark);
+        }
+
+        return false;
+    }
+
+    return { propagate, chain, search };
 }
 
-const inputPath = path.join(__dirname, "input.txt");
-const input = fs.readFileSync(inputPath, "utf8");
-console.log("Part 1 print time (us):", solveDay9Bitmask(input));
+// Repair board
+function repair(board) {
+    const { options } = board;
+    const solver = createSolver(board);
+
+    const all = [...options.keys()];
+
+    if (!solver.propagate(all.slice(), [])) {
+        throw new Error("No shape fits some tile");
+    }
+
+    // Save Part 1 state before backtracking
+    const forced = options.slice();
+
+    const fixed = all.filter(i => isSingle(options[i]));
+
+    if (
+        !fixed.every(solver.chain) ||
+        !solver.search(all.filter(i => options[i]))
+    ) {
+        throw new Error("Traces cannot form a single loop");
+    }
+
+    return { forced, done: options };
+}
+
+// Calculate printing time
+function printTime(w, options) {
+    let total = 0;
+
+    options.forEach((o, i) => {
+        if (isSingle(o)) {
+            total += TIME[shapeOf(o)] *
+                (1 + Math.floor(i / w) + 1000 * (i % w));
+        }
+    });
+
+    return total;
+}
+
+// Main solution
+function solve(input) {
+    const board = parse(input);
+
+    const { forced, done } = repair(board);
+
+    return {
+        part1: printTime(board.w, forced),
+        part2: printTime(board.w, done)
+    };
+}
+
+// Read input
+const input = fs.readFileSync(
+    path.join(__dirname, "input.txt"),
+    "utf8"
+);
+
+const result = solve(input);
+
+console.log("Part 1:", result.part1);
+console.log("Part 2:", result.part2);
